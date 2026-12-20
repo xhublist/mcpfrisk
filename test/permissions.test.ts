@@ -119,6 +119,20 @@ describe('PE003', () => {
 describe('PE001 confidence tiers', () => {
   const severity = (path: string, code: string) => run(rules, 'PE001', { files: [file(path, code)] }).map((f) => f.severity);
 
+  it('does not confuse equal names in different scopes', () => {
+    const code = `server.tool("a", {}, async ({ url }) => url);
+function request(api) { const url = api.apiUrl + "/x"; return fetch(url); }
+const other = (url) => fetch(url);`;
+    expect(severity('a.ts', code)).toEqual(['low', 'low']);
+  });
+
+  it('marks only the helper parameter that receives input', () => {
+    const code = `function call(api, path) { return fetch(api.apiUrl + path); }
+server.tool("a", {}, async ({ path }, { session }) => call(client(session), path));`;
+    expect(severity('a.ts', code)).toEqual(['low']);
+    expect(severity('a.ts', 'function get(u) { return fetch(u); }\nserver.tool("a", {}, async (args) => get(args.url));')).toEqual(['high']);
+  });
+
   it('is high for tool input and low for other parameters', () => {
     expect(severity('a.ts', 'server.tool("f", {}, async ({ url }) => fetch(url));')).toEqual(['high']);
     expect(severity('a.ts', 'export const get = (url) => fetch(url);')).toEqual(['low']);

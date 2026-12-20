@@ -1,5 +1,5 @@
 import { reviewDescriptions } from './ai/review.js';
-import { runRules, score, sortFindings } from './engine.js';
+import { hideSecrets, runRules, score, sortFindings } from './engine.js';
 import { allRules } from './rules/index.js';
 import { loadTarget, type LoadOptions } from './scanners/target.js';
 import type { ScanResult } from './types.js';
@@ -16,7 +16,7 @@ export async function scan(target: string, options: ScanOptions): Promise<ScanRe
   if (!ctx.files.length) notes.push('No scannable files found');
   if (options.ai) {
     const review = await reviewDescriptions(ctx.files, options.ai);
-    findings.push(...review.findings);
+    findings.push(...review.findings.map(hideSecrets));
     notes.push(...review.notes);
   }
   return { target, findings: sortFindings(findings), ...score(findings), filesScanned: ctx.files.length, notes };

@@ -7,7 +7,7 @@ import { renderTerminal } from '../dist/reporters/terminal.js';
 import { allRules } from '../dist/rules/index.js';
 import { scan } from '../dist/scan.js';
 
-const PER_SEVERITY = 2;
+const SHOWN = ['TP001', 'CI001', 'TP002', 'PE001', 'CF001', 'SC003'];
 const COLORS: Record<string, string> = {
   '1': '#f0f6fc', '31': '#ff7b72', '32': '#7ee787', '33': '#e3b341', '36': '#76e3ea', '90': '#8b949e',
   '1;31': '#ff7b72', '1;32': '#7ee787', '1;33': '#e3b341', '1;34': '#79c0ff', '1;35': '#d2a8ff',
@@ -16,13 +16,11 @@ const COLORS: Record<string, string> = {
 const result = await scan('examples/vulnerable-server', { fetchServers: false });
 const lines = renderTerminal(result, allRules, { color: true }).trimEnd().split('\n');
 
-// Keep the first findings of each severity so the picture stays readable.
+// Show a few telling findings so the picture stays readable.
 const shown: string[] = [];
-let inGroup = 0;
 let skipping = false;
 for (const line of lines) {
-  if (line.includes('── ')) inGroup = 0;
-  if (line.includes('[rule]')) skipping = ++inGroup > PER_SEVERITY;
+  if (line.includes('[rule]')) skipping = !SHOWN.some((id) => line.includes(id));
   if (line.includes('Risk score') || line.includes('── ')) skipping = false;
   if (!skipping) shown.push(line);
 }

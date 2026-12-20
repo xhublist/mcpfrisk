@@ -1,5 +1,5 @@
 import { lineOf, parse, ts, walk } from '../analysis/ast.js';
-import { isTainted, taintedNames, toolInputNames } from '../analysis/taint.js';
+import { isTainted, taintedNames, toolInput } from '../analysis/taint.js';
 import type { Finding, Rule, RuleMeta, SourceFile } from '../types.js';
 import { finding, lineAt } from './util.js';
 
@@ -91,7 +91,7 @@ export function analyzeJs(file: SourceFile): JsFile {
     }
   });
 
-  const predicate = (names: Set<string>) => {
+  const anyParameter = (names: Set<string>) => {
     // A module member such as `path.join` is not input, even when a parameter elsewhere is called `path`.
     const dirty = (e: ts.Node): boolean => {
       if (!isTainted(e, names)) return false;
@@ -107,8 +107,8 @@ export function analyzeJs(file: SourceFile): JsFile {
     }
     return dirty;
   };
-  const dirty = predicate(taintedNames(sf));
-  const fromTool = predicate(toolInputNames(sf));
+  const dirty = anyParameter(taintedNames(sf));
+  const fromTool = toolInput(sf);
 
   const result = { calls, declarations, resolve, dirty, fromTool };
   cache.set(file, result);
@@ -312,7 +312,7 @@ export function pyToolInputs(src: string, masked: string, scopes: PyScope[]): Ma
       const tainted = pyTainted(src, { ...scope, params: [...inputs.get(scope)!] });
       if (!tainted.size) continue;
       for (const target of scopes) {
-        const calls = pyCalls(src, masked, new RegExp(`\\b${target.name}\\s*\\(`, 'g'));
+        const calls = pyCalls(src, masked, new RegExp(`(?:(?<![\\w.])|\\bself\\.)${target.name}\\s*\\(`, 'g'));
         for (const call of calls.filter((k) => k.index >= scope.start && k.index < scope.end)) {
           call.args.forEach((arg, i) => {
             const named = /^(\w+)\s*=(?!=)\s*/.exec(arg);

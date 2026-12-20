@@ -23,7 +23,7 @@ npx mcpfrisk npm:some-mcp-package@1.2.3         # npm package: downloaded, never
 npx mcpfrisk ~/.cursor/mcp.json                 # Cursor, Claude Desktop and VS Code configs
 ```
 
-Requires Node.js 20 or later.
+Requires Node.js 22 or later. The development scripts need 22.18.
 
 ## Why
 

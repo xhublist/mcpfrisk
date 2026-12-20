@@ -8,7 +8,7 @@ export function runRules(rules: Rule[], ctx: ScanContext): Finding[] {
 }
 
 /** Any rule may quote a line that also holds a key: reports must never repeat it. */
-function hideSecrets(f: Finding): Finding {
+export function hideSecrets(f: Finding): Finding {
   const hide = (text: string): string =>
     knownSecrets(text).reduce((out, s) => out.replaceAll(s.value, redact(s.value)), text);
   return { ...f, message: hide(f.message), snippet: f.snippet === undefined ? undefined : hide(f.snippet).slice(0, 160) };
