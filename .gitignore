@@ -3,6 +3,6 @@ dist/
 *.log
 graphify-out/
 coverage/
-.claude/settings.local.json
 reports/
 mcpfrisk-report.html
+.claude/
