@@ -4,3 +4,5 @@ dist/
 graphify-out/
 coverage/
 .claude/settings.local.json
+reports/
+mcpfrisk-report.html
