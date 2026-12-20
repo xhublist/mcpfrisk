@@ -1,0 +1,39 @@
+{
+  "name": "mcpfrisk",
+  "version": "0.1.0",
+  "description": "Static security scanner for MCP servers: tool poisoning, injection, secrets, supply chain. Never executes scanned code.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "mcpfrisk": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "action.yml"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "scan-popular": "npm run build && node scripts/scan-popular.ts",
+    "prepublishOnly": "npm test && npm run build"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "security",
+    "scanner",
+    "tool-poisoning",
+    "sarif"
+  ],
+  "dependencies": {
+    "typescript": "^5.9.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "vitest": "^5.1.2"
+  }
+}

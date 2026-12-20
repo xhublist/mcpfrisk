@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.log
+graphify-out/
+coverage/
+.claude/settings.local.json
