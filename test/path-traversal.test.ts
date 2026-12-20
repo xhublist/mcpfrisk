@@ -59,3 +59,15 @@ describe('PT002', () => {
     expect(count('PT002', 'a.py', code)).toBe(0);
   });
 });
+
+describe('confidence tiers', () => {
+  const severity = (id: string, path: string, code: string) =>
+    run(rules, id, { files: [file(path, code)] }).map((f) => f.severity);
+
+  it('is high for tool input and low for other parameters', () => {
+    expect(severity('PT001', 'a.ts', imports + 'server.tool("r", {}, async ({ name }) => fs.readFile(name));')).toEqual(['high']);
+    expect(severity('PT001', 'a.ts', imports + 'export const load = (dir) => fs.readFile(dir);')).toEqual(['low']);
+    expect(severity('PT002', 'a.py', '@mcp.tool()\ndef r(name):\n    return open(name).read()\n')).toEqual(['high']);
+    expect(severity('PT002', 'a.py', 'def load(name):\n    return open(name).read()\n')).toEqual(['low']);
+  });
+});

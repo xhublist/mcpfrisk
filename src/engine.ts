@@ -1,9 +1,17 @@
+import { knownSecrets, redact } from './rules/secrets.js';
 import { SEVERITIES, type Finding, type Rule, type ScanContext, type ScanResult, type Severity } from './types.js';
 
 const WEIGHT: Record<Severity, number> = { critical: 40, high: 20, medium: 8, low: 3, info: 0 };
 
 export function runRules(rules: Rule[], ctx: ScanContext): Finding[] {
-  return rules.flatMap((r) => r.check(ctx));
+  return rules.flatMap((r) => r.check(ctx)).map(hideSecrets);
+}
+
+/** Any rule may quote a line that also holds a key: reports must never repeat it. */
+function hideSecrets(f: Finding): Finding {
+  const hide = (text: string): string =>
+    knownSecrets(text).reduce((out, s) => out.replaceAll(s.value, redact(s.value)), text);
+  return { ...f, message: hide(f.message), snippet: f.snippet === undefined ? undefined : hide(f.snippet).slice(0, 160) };
 }
 
 export function sortFindings(findings: Finding[]): Finding[] {

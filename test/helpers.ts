@@ -7,7 +7,7 @@ export function file(path: string, content: string): SourceFile {
 }
 
 export function server(partial: Partial<McpServerConfig>): McpServerConfig {
-  return { name: 'demo', args: [], env: {}, file: '.mcp.json', line: 1, ...partial };
+  return { name: 'demo', args: [], env: {}, headers: {}, file: '.mcp.json', line: 1, ...partial };
 }
 
 export function run(rules: Rule[], id: string, ctx: Partial<ScanContext>): Finding[] {

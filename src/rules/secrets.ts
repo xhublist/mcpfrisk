@@ -35,7 +35,7 @@ export function knownSecrets(text: string): { label: string; value: string; inde
 
 const KEYWORD = String.raw`(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)`;
 /** Names like TOKEN_URL or password_field describe a secret without holding one. */
-export const DESCRIPTIVE_NAME = /(?:file|path|dir|url|uri|limit|type|name|endpoint|expiry|expires\w*|ttl|timeout|count|length|header|env|mode|enabled|field|prefix|regex|pattern)$/i;
+export const DESCRIPTIVE_NAME = /(?:file|path|dir|url|uri|limit|type|name|endpoint|expiry|expires\w*|ttl|timeout|count|length|header|env|mode|enabled|field|prefix|regex|pattern|method|format|encoding|algorithm|strategy|kind|label|version)$/i;
 
 const QUOTED = new RegExp(
   String.raw`([\w-]*${KEYWORD}[\w-]*)["']?\s*(?::\s*(?:str|string)\s*)?[:=]\s*(["'\x60])([^"'\x60\s]{8,200})\2`, 'gi');
@@ -49,8 +49,17 @@ function entropy(value: string): number {
   return [...counts.values()].reduce((sum, n) => sum - (n / value.length) * Math.log2(n / value.length), 0);
 }
 
+/** Words joined by punctuation or camel case, such as "utf8-bytes/4" or "utf8ByteLength". */
+const WORD = /^(?:[A-Za-z]?[a-z]*(?:[A-Z][a-z]+)*\d{0,4}[a-z]?|[A-Z]+\d{0,4}|\d{1,4})$/;
+const CAMEL = /^[a-z]+\d{0,3}(?:[A-Z][a-z]+\d{0,3})+$/;
+const isIdentifier = (value: string) => {
+  const parts = value.split(/[-_./:+]/);
+  return parts.every((p) => WORD.test(p) || CAMEL.test(p)) && (parts.length > 1 || CAMEL.test(value));
+};
+
 function looksRandom(value: string): boolean {
   return !isPlaceholder(value)
+    && !isIdentifier(value)
     && !/^(?:https?:|\.{0,2}\/|~|\$|%)|process\.env|os\.environ/.test(value)
     && /[A-Za-z]/.test(value) && /[0-9!@#$%^&*+=]/.test(value)
     && entropy(value) >= 3;

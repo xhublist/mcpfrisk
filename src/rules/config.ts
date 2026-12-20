@@ -121,8 +121,11 @@ function secretIn(name: string, value: string): string | undefined {
 }
 
 /** Every [where, name, value] of a server that could carry a secret. */
-function candidates({ env, args, url }: McpServerConfig): [string, string, string][] {
+function candidates({ env, headers, args, url }: McpServerConfig): [string, string, string][] {
   const out: [string, string, string][] = Object.entries(env).map(([k, v]) => [`env "${k}"`, k, v]);
+  for (const [name, value] of Object.entries(headers)) {
+    out.push([`header "${name}"`, name, value.replace(/^(?:Bearer|Basic|Token)\s+/i, '')]);
+  }
   if (url) out.push(['URL', '', url]);
   args.forEach((arg, i) => {
     const header = /^([\w-]+)\s*:\s*(?:(?:Bearer|Basic|Token)\s+)?([^\s/].*)$/i.exec(arg);
@@ -177,7 +180,7 @@ const CF003: RuleMeta = {
   id: 'CF003',
   name: 'Plaintext secret in MCP config',
   severity: 'high',
-  description: 'An MCP client config stores a secret in clear text in env, arguments or the URL.',
+  description: 'An MCP client config stores a secret in clear text in env, headers, arguments or the URL.',
   reference: 'CWE-312 Cleartext Storage of Sensitive Information',
   example: '"env": { "GITHUB_TOKEN": "ghp_..." }',
   fix: 'Reference an environment variable or an input prompt, such as "${GITHUB_TOKEN}", and rotate the exposed secret.',

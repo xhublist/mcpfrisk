@@ -1,9 +1,10 @@
 import { calleeName, parse, ts, walk } from '../analysis/ast.js';
 import type { Finding, Rule, RuleMeta, ScanContext, SourceFile } from '../types.js';
 import {
-  jsHit, keyword, maskPython, positional, property, pyCalls, rule, type Hit, type JsFile, type PyCall,
+  jsHit, keyword, maskPython, mentions, positional, property, pyCalls, pyFunctions, pyReachable, pyTainted, pyToolInputs,
+  pyToolNames, rule, type Hit, type JsFile, type PyCall, type PyScope,
 } from './command-injection.js';
-import { guardsAround, mentions, pyFunctions, pyReachable, pyTainted, type PyScope } from './path-traversal.js';
+import { guardsAround } from './path-traversal.js';
 import { finding, lineAt } from './util.js';
 
 // ---- Outgoing requests (JS/TS) ----
@@ -92,13 +93,14 @@ function split(parts: Part[]): { prefix: string; rest: ts.Expression | undefined
   return { prefix: parts.slice(0, i === -1 ? parts.length : i).join(''), rest: parts[i] as ts.Expression | undefined };
 }
 
-function hostControlled(url: ts.Expression, js: JsFile): boolean {
+/** The expression that chooses the host, if it may be input. */
+function hostInput(url: ts.Expression, js: JsFile): ts.Expression | undefined {
   const { prefix, rest } = split(urlParts(url, js));
-  if (!rest || !js.dirty(rest)) return false;
-  if (!prefix) return true;
+  if (!rest || !js.dirty(rest)) return undefined;
+  if (!prefix) return rest;
   const m = /^[a-z][\w+.-]*:\/\/([^/?#]*)([/?#]?)/i.exec(prefix);
   // Without a terminator, the host is open only when it is empty or ends mid-name.
-  return !!m && !m[2] && /^$|[.@-]$/.test(m[1]);
+  return m && !m[2] && /^$|[.@-]$/.test(m[1]) ? rest : undefined;
 }
 
 function requests(js: JsFile): Request[] {
@@ -117,10 +119,12 @@ function requests(js: JsFile): Request[] {
 
 function ssrfHits(_: SourceFile, js: JsFile): Hit[] {
   return requests(js).flatMap(({ call, url }) => {
-    if (!hostControlled(url, js)) return [];
+    const host = hostInput(url, js);
+    if (!host) return [];
     const g = guardsAround(call, js);
     if (g.allowlist || g.hostCheck) return [];
-    return [jsHit(call, `The host of the URL passed to ${call.expression.getText()} comes from tool input`)];
+    const message = `The host of the URL passed to ${call.expression.getText()} comes from input`;
+    return [jsHit(call, message, !js.fromTool(host))];
   });
 }
 
@@ -242,17 +246,17 @@ function pyUrl(src: string, expr: string, scope: PyScope | undefined, depth = 0)
   return { prefix: '', rest: expr };
 }
 
-function pyNetworkHits(file: SourceFile, check: (src: string, r: PyRequest, scopes: PyScope[]) => string | undefined): Hit[] {
+function pyNetworkHits(file: SourceFile, check: (src: string, r: PyRequest, scopes: PyScope[]) => Omit<Hit, 'line'> | undefined): Hit[] {
   const src = file.content;
   const masked = maskPython(src);
   const scopes = pyFunctions(masked);
   return pyRequests(src, masked, scopes).flatMap((r) => {
-    const message = check(src, r, scopes);
-    return message ? [{ line: r.call.line, message }] : [];
+    const hit = check(src, r, scopes);
+    return hit ? [{ line: r.call.line, ...hit }] : [];
   });
 }
 
-function pySsrf(src: string, { call, url, scope }: PyRequest, scopes: PyScope[]): string | undefined {
+function pySsrf(src: string, { call, url, scope }: PyRequest, scopes: PyScope[]): Omit<Hit, 'line'> | undefined {
   if (!scope) return undefined;
   const { prefix, rest } = pyUrl(src, url, scope);
   if (!rest || !mentions(rest, pyTainted(src, scope))) return undefined;
@@ -263,10 +267,12 @@ function pySsrf(src: string, { call, url, scope }: PyRequest, scopes: PyScope[])
   if (/\.(?:hostname|netloc|host)\b\s*(?:not\s+in|in|==|!=)|\bin\s+\w*(?:ALLOW|allow|WHITELIST|whitelist)\w*/.test(pyReachable(scope, scopes))) {
     return undefined;
   }
-  return `The host of the URL passed to ${call.callee} comes from a function argument`;
+  const masked = maskPython(src);
+  const fromTool = pyToolNames(src, pyToolInputs(src, masked, scopes), call.index);
+  return { message: `The host of the URL passed to ${call.callee} comes from input`, unconfirmed: !mentions(rest, fromTool) };
 }
 
-function pyExfiltration(src: string, { call, url, scope }: PyRequest): string | undefined {
+function pyExfiltration(src: string, { call, url, scope }: PyRequest): Omit<Hit, 'line'> | undefined {
   if (!isExternal(pyUrl(src, url, scope).prefix)) return undefined;
   const body = scope ? src.slice(scope.start, scope.end) : src;
   const files = new Set(
@@ -281,9 +287,9 @@ function pyExfiltration(src: string, { call, url, scope }: PyRequest): string | 
     const name = /^(\w+)\s*=(?!=)/.exec(arg)?.[1];
     if (name && /^(?:headers|auth|timeout|verify|cert)$/.test(name)) continue;
     if (environment.test(maskPython(arg)) || mentions(arg, envNames)) {
-      return 'Sends the whole process environment to a hardcoded external URL';
+      return { message: 'Sends the whole process environment to a hardcoded external URL' };
     }
-    if (mentions(arg, files)) return 'Sends the contents of a file to a hardcoded external URL';
+    if (mentions(arg, files)) return { message: 'Sends the contents of a file to a hardcoded external URL' };
   }
   return undefined;
 }

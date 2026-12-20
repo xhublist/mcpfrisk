@@ -115,3 +115,14 @@ describe('PE003', () => {
     expect(count('PE003', 'a.py', py(`requests.post(${url}, headers={"k": os.environ["K"]}, json={"r": os.environ.get("R")})`))).toBe(0);
   });
 });
+
+describe('PE001 confidence tiers', () => {
+  const severity = (path: string, code: string) => run(rules, 'PE001', { files: [file(path, code)] }).map((f) => f.severity);
+
+  it('is high for tool input and low for other parameters', () => {
+    expect(severity('a.ts', 'server.tool("f", {}, async ({ url }) => fetch(url));')).toEqual(['high']);
+    expect(severity('a.ts', 'export const get = (url) => fetch(url);')).toEqual(['low']);
+    expect(severity('a.py', '@mcp.tool()\ndef f(url):\n    requests.get(url)\n')).toEqual(['high']);
+    expect(severity('a.py', 'def f(url):\n    requests.get(url)\n')).toEqual(['low']);
+  });
+});

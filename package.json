@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Static security scanner for MCP servers: tool poisoning, injection, secrets, supply chain. Never executes scanned code.",
   "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/OWNER/mcpfrisk.git" },
   "type": "module",
   "bin": {
     "mcpfrisk": "dist/cli.js"

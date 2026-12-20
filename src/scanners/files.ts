@@ -24,8 +24,11 @@ export interface Collected {
   notes: string[];
 }
 
-/** Reads the text files of a directory (or a single file). Symlinks are never followed. */
-export async function collectFiles(root: string): Promise<Collected> {
+/**
+ * Reads the text files of a directory (or a single file). Symlinks are never followed.
+ * In a published package the build output is what runs, so it is never skipped.
+ */
+export async function collectFiles(root: string, { published = false } = {}): Promise<Collected> {
   const files: SourceFile[] = [];
   const notes: string[] = [];
   let large = 0;
@@ -44,14 +47,18 @@ export async function collectFiles(root: string): Promise<Collected> {
   if ((await lstat(root)).isFile()) {
     await read(root, path.basename(root));
   } else {
-    // Build output duplicates the sources; published npm packages may only have the output.
-    const hasSrc = (await readdir(root)).includes('src');
+    // In a source tree the build output duplicates src/.
+    const skipBuild = !published && (await readdir(root)).includes('src');
     const visit = async (dir: string, rel: string): Promise<void> => {
       const entries = await readdir(dir, { withFileTypes: true });
       for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
         const childRel = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) {
-          if (SKIP_DIRS.has(e.name) || TEST_DIRS.has(e.name) || (hasSrc && !rel && BUILD_DIRS.has(e.name))) continue;
+          if (SKIP_DIRS.has(e.name) || TEST_DIRS.has(e.name)) continue;
+          if (skipBuild && !rel && BUILD_DIRS.has(e.name)) {
+            notes.push(`${e.name}/ was skipped as build output of src/`);
+            continue;
+          }
           await visit(path.join(dir, e.name), childRel);
         } else if (e.isFile() && WANTED.test(e.name) && !LOCKFILES.test(e.name) && !TEST_FILE.test(e.name)) {
           if (files.length >= MAX_FILES) truncated = true;

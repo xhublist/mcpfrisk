@@ -1,5 +1,5 @@
 import { lineOf, parse, ts, walk } from '../analysis/ast.js';
-import { isTainted, taintedNames } from '../analysis/taint.js';
+import { isTainted, taintedNames, toolInputNames } from '../analysis/taint.js';
 import type { Finding, Rule, RuleMeta, SourceFile } from '../types.js';
 import { finding, lineAt } from './util.js';
 
@@ -15,8 +15,10 @@ export interface JsFile {
   calls: (ts.CallExpression | ts.NewExpression)[];
   declarations: ts.VariableDeclaration[];
   resolve(e: ts.Expression): Ref | undefined;
-  /** True when the expression may carry tool input. */
+  /** True when the expression may carry input: any function parameter counts. */
   dirty(e: ts.Node): boolean;
+  /** True when the expression provably carries MCP client input. */
+  fromTool(e: ts.Node): boolean;
 }
 
 const moduleName = (s: string): string => s.replace(/^node:/, '');
@@ -89,22 +91,26 @@ export function analyzeJs(file: SourceFile): JsFile {
     }
   });
 
-  const names = taintedNames(sf);
-  // A module member such as `path.join` is not input, even when a parameter elsewhere is called `path`.
-  const dirty = (e: ts.Node): boolean => {
-    if (!isTainted(e, names)) return false;
-    if (ts.isIdentifier(e)) return true;
-    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && bindings.has(e.expression.text)) return false;
-    return ts.forEachChild(e, (c) => dirty(c) || undefined) ?? false;
+  const predicate = (names: Set<string>) => {
+    // A module member such as `path.join` is not input, even when a parameter elsewhere is called `path`.
+    const dirty = (e: ts.Node): boolean => {
+      if (!isTainted(e, names)) return false;
+      if (ts.isIdentifier(e)) return true;
+      if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && bindings.has(e.expression.text)) return false;
+      return ts.forEachChild(e, (c) => dirty(c) || undefined) ?? false;
+    };
+    for (let pass = 0; pass < 3; pass++) {
+      // A name is clean only when every declaration that uses it is clean.
+      const input = new Set(parameters);
+      for (const d of declarations) if (ts.isIdentifier(d.name) && dirty(d.initializer!)) input.add(d.name.text);
+      for (const d of declarations) if (ts.isIdentifier(d.name) && !input.has(d.name.text)) names.delete(d.name.text);
+    }
+    return dirty;
   };
-  for (let pass = 0; pass < 3; pass++) {
-    // A name is clean only when every declaration that uses it is clean.
-    const input = new Set(parameters);
-    for (const d of declarations) if (ts.isIdentifier(d.name) && dirty(d.initializer!)) input.add(d.name.text);
-    for (const d of declarations) if (ts.isIdentifier(d.name) && !input.has(d.name.text)) names.delete(d.name.text);
-  }
+  const dirty = predicate(taintedNames(sf));
+  const fromTool = predicate(toolInputNames(sf));
 
-  const result = { calls, declarations, resolve, dirty };
+  const result = { calls, declarations, resolve, dirty, fromTool };
   cache.set(file, result);
   return result;
 }
@@ -131,8 +137,14 @@ export function rule(
       const found: Finding[] = ctx.files.flatMap((f) => {
         const hits = f.lang === 'js' || f.lang === 'ts' ? checks.js?.(f, analyzeJs(f))
           : f.lang === 'py' ? checks.py?.(f) : undefined;
-        const lines = new Map((hits ?? []).map((h) => [h.line, h.message]));
-        return [...lines].map(([line, message]) => finding(meta, f, line, message));
+        const lines = new Map<number, Hit>();
+        // One finding per line; a confirmed hit wins over an unconfirmed one.
+        for (const h of hits ?? []) if (!lines.has(h.line) || !h.unconfirmed) lines.set(h.line, h);
+        return [...lines.values()].map((h) => {
+          if (!h.unconfirmed) return finding(meta, f, h.line, h.message);
+          const severity = meta.id.startsWith('CI') ? 'medium' : 'low';
+          return finding({ ...meta, severity }, f, h.line, `${h.message} (not confirmed to be tool input)`);
+        });
       });
       return extra ? [...found, ...extra(ctx)] : found;
     },
@@ -142,9 +154,12 @@ export function rule(
 export interface Hit {
   line: number;
   message: string;
+  /** The value is some function parameter, not provably MCP client input. */
+  unconfirmed?: boolean;
 }
 
-export const jsHit = (node: ts.Node, message: string): Hit => ({ line: lineOf(node), message });
+export const jsHit = (node: ts.Node, message: string, unconfirmed = false): Hit =>
+  ({ line: lineOf(node), message, unconfirmed });
 
 // ---- Python analysis shared with the other rule files ----
 
@@ -214,6 +229,113 @@ function isPyLiteral(expr: string, constants: Set<string>): boolean {
   return (rest.match(/[A-Za-z_]\w*/g) ?? []).every((n) => constants.has(n) || /^(?:True|False|None)$/.test(n));
 }
 
+export interface PyScope {
+  start: number;
+  end: number;
+  params: string[];
+  /** Source of the function with strings and comments blanked. */
+  body: string;
+  name: string;
+}
+
+export function pyFunctions(masked: string): PyScope[] {
+  return [...masked.matchAll(/^([ \t]*)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*\(/gm)].map((m) => {
+    const open = m.index + m[0].length;
+    let i = open;
+    for (let depth = 1; i < masked.length && depth; i++) {
+      if ('([{'.includes(masked[i])) depth++;
+      else if (')]}'.includes(masked[i])) depth--;
+    }
+    const params = splitTopLevel(masked.slice(open, i - 1))
+      .map((p) => /^\s*\**(\w+)/.exec(p)?.[1] ?? '')
+      .filter((p) => p && !/^(?:self|cls|ctx|context)$/.test(p));
+    let end = masked.indexOf('\n', i);
+    while (end !== -1) {
+      const line = /^([ \t]*)(\S)?/.exec(masked.slice(end + 1, end + 400))!;
+      if (line[2] && line[1].length <= m[1].length) break;
+      end = masked.indexOf('\n', end + 1);
+    }
+    if (end === -1) end = masked.length;
+    return { start: m.index, end, params, body: masked.slice(i, end), name: m[2] };
+  });
+}
+
+function splitTopLevel(s: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    if ('([{'.includes(s[i])) depth++;
+    else if (')]}'.includes(s[i])) depth--;
+    else if (s[i] === ',' && !depth) {
+      out.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(s.slice(start));
+  return out;
+}
+
+/** True when the expression reads one of the names (not as an attribute or keyword name). */
+export function mentions(expr: string, names: Set<string>): boolean {
+  const code = maskPython(expr.replace(/\b[fF][rR]?(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g,
+    (_, __, body: string) => ` ${(body.match(/\{[^{}]*\}/g) ?? []).join(' ')} `))
+    .replace(/\b(?:os\.path\.basename|basename|int|float|bool|len)\([^()]*\)/g, ' ');
+  return [...code.matchAll(/(?<![\w.])[A-Za-z_]\w*(?!\w|\s*=(?!=))/g)].some((m) => names.has(m[0]));
+}
+
+/** Parameters of a function and the variables assigned from them. */
+export function pyTainted(src: string, scope: PyScope): Set<string> {
+  const names = new Set(scope.params);
+  const body = src.slice(scope.end - scope.body.length, scope.end);
+  const assignments = [...body.matchAll(/^[ \t]*(\w+)[ \t]*(?::[^=\n]+)?=(?!=)[ \t]*(.+)$/gm)];
+  for (let pass = 0; pass < 3; pass++) {
+    for (const [, name, value] of assignments) if (mentions(value, names)) names.add(name);
+  }
+  return names;
+}
+
+/** The function body followed by the bodies of the same-file functions it calls. */
+export function pyReachable(scope: PyScope, all: PyScope[]): string {
+  const called = all.filter((f) => f !== scope && new RegExp(`\\b${f.name}\\s*\\(`).test(scope.body));
+  return [scope, ...called].map((f) => f.body).join('\n');
+}
+
+/** For each function, the parameters that carry MCP client input. */
+export function pyToolInputs(src: string, masked: string, scopes: PyScope[]): Map<PyScope, Set<string>> {
+  const decorator = /@(?:[\w.]+\.)?(?:tool|resource|prompt|call_tool|get_prompt|read_resource)\b(?:\([^@]*?\))?\s*(?:@[^\n]*\s*)*$/;
+  const inputs = new Map(scopes.map((s) => [s, new Set(decorator.test(masked.slice(Math.max(0, s.start - 2000), s.start)) ? s.params : [])]));
+  // Follow the input into same-file functions until nothing changes.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const scope of scopes) {
+      const tainted = pyTainted(src, { ...scope, params: [...inputs.get(scope)!] });
+      if (!tainted.size) continue;
+      for (const target of scopes) {
+        const calls = pyCalls(src, masked, new RegExp(`\\b${target.name}\\s*\\(`, 'g'));
+        for (const call of calls.filter((k) => k.index >= scope.start && k.index < scope.end)) {
+          call.args.forEach((arg, i) => {
+            const named = /^(\w+)\s*=(?!=)\s*/.exec(arg);
+            const param = named ? named[1] : target.params[i];
+            const set = inputs.get(target)!;
+            if (target.params.includes(param) && !set.has(param) && mentions(arg.slice(named?.[0].length ?? 0), tainted)) {
+              set.add(param);
+              changed = true;
+            }
+          });
+        }
+      }
+    }
+  }
+  return inputs;
+}
+
+/** Variables holding client input at `index`, including those of enclosing functions. */
+export function pyToolNames(src: string, inputs: Map<PyScope, Set<string>>, index: number): Set<string> {
+  const around = [...inputs].filter(([s]) => index >= s.start && index < s.end);
+  return new Set(around.flatMap(([s, params]) => [...pyTainted(src, { ...s, params: [...params] })]));
+}
+
 // ---- Rules ----
 
 const EXEC = new Set(['exec', 'execSync']);
@@ -229,28 +351,30 @@ function usesShell(args: ts.NodeArray<ts.Expression>): boolean {
 }
 
 /** spawn('sh', ['-c', input]) runs a shell without the `shell` option. */
-function shellDashC(args: ts.NodeArray<ts.Expression>, js: JsFile): boolean {
+function shellDashC(args: ts.NodeArray<ts.Expression>, dirty: JsFile['dirty']): boolean {
   const [command, argv] = args;
   if (!command || !argv || !ts.isStringLiteralLike(command) || !ts.isArrayLiteralExpression(argv)) return false;
   if (!/(?:^|\/)(?:sh|bash|zsh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh)$/i.test(command.text)) return false;
   const flag = argv.elements.findIndex((e) => ts.isStringLiteralLike(e) && /^(?:-c|\/c|-Command)$/i.test(e.text));
-  return flag !== -1 && argv.elements.slice(flag + 1).some(js.dirty);
+  return flag !== -1 && argv.elements.slice(flag + 1).some(dirty);
+}
+
+function reachesShell(ref: Ref, args: ts.NodeArray<ts.Expression>, dirty: JsFile['dirty']): boolean {
+  if (ref.module === 'child_process' && ref.name) {
+    if (EXEC.has(ref.name)) return dirty(args[0]);
+    return SPAWN.has(ref.name) && ((usesShell(args) && args.some(dirty)) || shellDashC(args, dirty));
+  }
+  if (ref.module !== 'execa') return false;
+  return ref.name?.startsWith('execaCommand') ? dirty(args[0]) : usesShell(args) && args.some(dirty);
 }
 
 function shellHits(_: SourceFile, js: JsFile): Hit[] {
   return js.calls.flatMap((call) => {
     const ref = js.resolve(call.expression);
     const args = call.arguments;
-    if (!ref || !args?.length) return [];
-    let bad = false;
-    if (ref.module === 'child_process' && ref.name) {
-      if (EXEC.has(ref.name)) bad = js.dirty(args[0]);
-      else if (SPAWN.has(ref.name)) bad = (usesShell(args) && args.some(js.dirty)) || shellDashC(args, js);
-    } else if (ref.module === 'execa') {
-      if (ref.name?.startsWith('execaCommand')) bad = js.dirty(args[0]);
-      else bad = usesShell(args) && args.some(js.dirty);
-    }
-    return bad ? [jsHit(call, `Tool input reaches a shell command via ${call.expression.getText()}`)] : [];
+    if (!ref || !args?.length || !reachesShell(ref, args, js.dirty)) return [];
+    const message = `Input reaches a shell command via ${call.expression.getText()}`;
+    return [jsHit(call, message, !reachesShell(ref, args, js.fromTool))];
   });
 }
 
@@ -264,7 +388,8 @@ function evalHits(_: SourceFile, js: JsFile): Hit[] {
     // Every argument of new Function() ends up in the compiled source.
     else if (ts.isIdentifier(callee) && callee.text === 'Function') code = [...args];
     else if (ref?.module === 'vm' && ref.name && VM.has(ref.name)) code = args.slice(0, 1);
-    return code.some(js.dirty) ? [jsHit(call, `Tool input is evaluated as code by ${callee.getText()}`)] : [];
+    if (!code.some(js.dirty)) return [];
+    return [jsHit(call, `Input is evaluated as code by ${callee.getText()}`, !code.some(js.fromTool))];
   });
 }
 
@@ -284,12 +409,14 @@ function pythonHits(file: SourceFile): Hit[] {
     [...masked.matchAll(/^([A-Z_][A-Z0-9_]*)[ \t]*=[ \t]*["'][ ]*["'][ \t\r]*$/gm)].map((m) => m[1]),
   );
   const callee = new RegExp(`(?<![\\w.])(?:${names.join('|')})\\s*\\(`, 'g');
+  const inputs = pyToolInputs(src, masked, pyFunctions(masked));
   return pyCalls(src, masked, callee).flatMap((call) => {
     const command = keyword(call, 'args') ?? positional(call)[0];
     if (!command || isPyLiteral(command, constants)) return [];
     const isEval = call.callee === 'eval' || call.callee === 'exec';
     if (!isEval && !SHELL_ALWAYS.test(call.callee) && keyword(call, 'shell') !== 'True') return [];
-    return [{ line: call.line, message: `Non-literal value passed to ${call.callee}${isEval ? '' : ' through a shell'}` }];
+    const message = `Non-literal value passed to ${call.callee}${isEval ? '' : ' through a shell'}`;
+    return [{ line: call.line, message, unconfirmed: !mentions(command, pyToolNames(src, inputs, call.index)) }];
   });
 }
 

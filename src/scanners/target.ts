@@ -18,7 +18,7 @@ export interface LoadOptions {
 
 /** Runs `use` with a temporary directory that is always removed. */
 async function withTempDir<T>(use: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await mkdtemp(path.join(tmpdir(), 'mcpfrisk-'));
+  const dir = path.resolve(await mkdtemp(path.join(tmpdir(), 'mcpfrisk-')));
   try {
     return await use(dir);
   } finally {
@@ -29,14 +29,14 @@ async function withTempDir<T>(use: (dir: string) => Promise<T>): Promise<T> {
 const serversIn = (files: SourceFile[]): McpServerConfig[] =>
   files.filter((f) => f.lang === 'json').flatMap(parseMcpConfig);
 
-async function loadPath(root: string): Promise<Loaded> {
-  const { files, notes } = await collectFiles(root);
+async function loadPath(root: string, published = false): Promise<Loaded> {
+  const { files, notes } = await collectFiles(root, { published });
   return { files, notes, servers: serversIn(files) };
 }
 
 const fromNpm = (spec: string): Promise<Loaded> => withTempDir(async (dir) => {
   await fetchNpmPackage(spec, dir);
-  return loadPath(dir);
+  return loadPath(dir, true);
 });
 
 /** The npm package an `npx`-style command downloads and runs, if any. */
@@ -65,7 +65,9 @@ function localSource(server: McpServerConfig, configDir: string): string | undef
     if (!/\.(?:[cm]?[jt]s|py)$/.test(arg)) continue;
     const script = path.resolve(configDir, arg);
     if (!existsSync(script) || !statSync(script).isFile()) continue;
-    for (let dir = path.dirname(script); dir !== home && dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    // A few levels only: a manifest far above belongs to some other project.
+    let dir = path.dirname(script);
+    for (let up = 0; up < 3 && dir !== home && dir !== path.dirname(dir); up++, dir = path.dirname(dir)) {
       if (existsSync(path.join(dir, 'package.json')) || existsSync(path.join(dir, 'pyproject.toml'))) return dir;
     }
     return script;
@@ -74,9 +76,13 @@ function localSource(server: McpServerConfig, configDir: string): string | undef
 }
 
 async function loadConfig(file: string, config: Loaded, options: LoadOptions): Promise<Loaded> {
+  const loaded = new Set<string>();
   for (const server of config.servers) {
     const spec = launchedPackage(server);
     const local = localSource(server, path.dirname(path.resolve(file)));
+    // Two servers can launch the same code: report it once.
+    const origin = local ?? spec;
+    if (origin && loaded.has(origin)) continue;
     let source: Loaded | undefined;
     try {
       if (local) source = await loadPath(local);
@@ -89,6 +95,7 @@ async function loadConfig(file: string, config: Loaded, options: LoadOptions): P
       config.notes.push(`Server "${server.name}": source code not analyzed, only its configuration`);
       continue;
     }
+    loaded.add(origin!);
     config.files.push(...source.files.map((f) => ({ ...f, path: `${server.name}/${f.path}` })));
     config.notes.push(...source.notes.map((n) => `Server "${server.name}": ${n}`));
   }
@@ -103,7 +110,8 @@ export async function loadTarget(target: string, options: LoadOptions): Promise<
   if (github && !existsSync(target)) {
     return withTempDir(async (dir) => {
       await fetchGitHubRepo(github, dir);
-      const root = path.join(dir, github.subdir);
+      const root = path.resolve(dir, github.subdir);
+      if (root !== dir && !root.startsWith(dir + path.sep)) throw new Error('Folder is outside the repository');
       if (!existsSync(root)) throw new Error(`Folder not found in repository: ${github.subdir}`);
       return loadPath(root);
     });

@@ -12,6 +12,9 @@ function stripJsonc(text: string): string {
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+const stringMap = (v: unknown): Record<string, string> =>
+  isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, value]) => [k, String(value)])) : {};
+
 /**
  * Reads the servers of an MCP client config (Claude Desktop, .mcp.json, Cursor,
  * VS Code). Returns [] for files that are not MCP configs.
@@ -39,7 +42,8 @@ export function parseMcpConfig(file: SourceFile): McpServerConfig[] {
       command,
       url,
       args: Array.isArray(value.args) ? value.args.map(String) : [],
-      env: isObject(value.env) ? Object.fromEntries(Object.entries(value.env).map(([k, v]) => [k, String(v)])) : {},
+      env: stringMap(value.env),
+      headers: stringMap(value.headers),
       file: file.path,
       line: at < 0 ? 1 : lineAt(file.content, at),
     }];

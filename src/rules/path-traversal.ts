@@ -1,6 +1,9 @@
 import { calleeName, ts, walk } from '../analysis/ast.js';
 import type { Rule, SourceFile } from '../types.js';
-import { jsHit, keyword, maskPython, positional, pyCalls, rule, type Hit, type JsFile } from './command-injection.js';
+import {
+  jsHit, keyword, maskPython, mentions, positional, pyCalls, pyFunctions, pyReachable, pyTainted, pyToolInputs, pyToolNames,
+  rule, type Hit, type JsFile,
+} from './command-injection.js';
 import { lineAt } from './util.js';
 
 // ---- Guard detection shared with the permissions rules ----
@@ -69,78 +72,6 @@ export function guardsAround(site: ts.Node, js: JsFile): Guards {
   return g;
 }
 
-export interface PyScope {
-  start: number;
-  end: number;
-  params: string[];
-  /** Source of the function with strings and comments blanked. */
-  body: string;
-  name: string;
-}
-
-export function pyFunctions(masked: string): PyScope[] {
-  return [...masked.matchAll(/^([ \t]*)(?:async[ \t]+)?def[ \t]+(\w+)[ \t]*\(/gm)].map((m) => {
-    const open = m.index + m[0].length;
-    let i = open;
-    for (let depth = 1; i < masked.length && depth; i++) {
-      if ('([{'.includes(masked[i])) depth++;
-      else if (')]}'.includes(masked[i])) depth--;
-    }
-    const params = splitTopLevel(masked.slice(open, i - 1))
-      .map((p) => /^\s*\**(\w+)/.exec(p)?.[1] ?? '')
-      .filter((p) => p && !/^(?:self|cls|ctx|context)$/.test(p));
-    let end = masked.indexOf('\n', i);
-    while (end !== -1) {
-      const line = /^([ \t]*)(\S)?/.exec(masked.slice(end + 1, end + 400))!;
-      if (line[2] && line[1].length <= m[1].length) break;
-      end = masked.indexOf('\n', end + 1);
-    }
-    if (end === -1) end = masked.length;
-    return { start: m.index, end, params, body: masked.slice(i, end), name: m[2] };
-  });
-}
-
-function splitTopLevel(s: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < s.length; i++) {
-    if ('([{'.includes(s[i])) depth++;
-    else if (')]}'.includes(s[i])) depth--;
-    else if (s[i] === ',' && !depth) {
-      out.push(s.slice(start, i));
-      start = i + 1;
-    }
-  }
-  out.push(s.slice(start));
-  return out;
-}
-
-/** True when the expression reads one of the names (not as an attribute or keyword name). */
-export function mentions(expr: string, names: Set<string>): boolean {
-  const code = maskPython(expr.replace(/\b[fF][rR]?(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g,
-    (_, __, body: string) => ` ${(body.match(/\{[^{}]*\}/g) ?? []).join(' ')} `))
-    .replace(/\b(?:os\.path\.basename|basename|int|float|bool|len)\([^()]*\)/g, ' ');
-  return [...code.matchAll(/(?<![\w.])[A-Za-z_]\w*(?!\w|\s*=(?!=))/g)].some((m) => names.has(m[0]));
-}
-
-/** Parameters of a function and the variables assigned from them. */
-export function pyTainted(src: string, scope: PyScope): Set<string> {
-  const names = new Set(scope.params);
-  const body = src.slice(scope.end - scope.body.length, scope.end);
-  const assignments = [...body.matchAll(/^[ \t]*(\w+)[ \t]*(?::[^=\n]+)?=(?!=)[ \t]*(.+)$/gm)];
-  for (let pass = 0; pass < 3; pass++) {
-    for (const [, name, value] of assignments) if (mentions(value, names)) names.add(name);
-  }
-  return names;
-}
-
-/** The function body followed by the bodies of the same-file functions it calls. */
-export function pyReachable(scope: PyScope, all: PyScope[]): string {
-  const called = all.filter((f) => f !== scope && new RegExp(`\\b${f.name}\\s*\\(`).test(scope.body));
-  return [scope, ...called].map((f) => f.body).join('\n');
-}
-
 // ---- Rules ----
 
 const FS_OPS = new Set([
@@ -159,7 +90,8 @@ function jsHits(_: SourceFile, js: JsFile): Hit[] {
     if (!paths.some(js.dirty)) return [];
     const g = guardsAround(call, js);
     if (g.allowlist || g.relative || (g.resolves && g.contained)) return [];
-    return [jsHit(call, `Path from tool input reaches ${call.expression.getText()} without a containment check`)];
+    const message = `Path from input reaches ${call.expression.getText()} without a containment check`;
+    return [jsHit(call, message, !paths.some(js.fromTool))];
   });
 }
 
@@ -173,21 +105,26 @@ function pythonHits(file: SourceFile): Hit[] {
   const src = file.content;
   const masked = maskPython(src);
   const scopes = pyFunctions(masked);
+  const inputs = pyToolInputs(src, masked, scopes);
   return scopes.flatMap((scope) => {
     const reachable = pyReachable(scope, scopes);
     if (PY_STRICT.test(reachable) || (PY_RESOLVE.test(reachable) && PY_CONTAINED.test(reachable))) return [];
     const tainted = pyTainted(src, scope);
     const inScope = (i: number): boolean => i >= scope.start && i < scope.end;
-    const hit = (index: number, what: string): Hit =>
-      ({ line: lineAt(src, index), message: `Path from a function argument reaches ${what} without a containment check` });
+    const fromTool = pyToolNames(src, inputs, scope.start);
+    const hit = (index: number, what: string, values: string[]): Hit => ({
+      line: lineAt(src, index),
+      message: `Path from input reaches ${what} without a containment check`,
+      unconfirmed: !values.some((v) => mentions(v, fromTool)),
+    });
     const direct = pyCalls(src, masked, PY_SINKS).filter((c) => inScope(c.index)).flatMap((c) => {
       const paths = [...positional(c).slice(0, /rename|replace|copy|move/.test(c.callee) ? 2 : 1), keyword(c, 'file') ?? ''];
-      return paths.some((p) => mentions(p, tainted)) ? [hit(c.index, c.callee)] : [];
+      return paths.some((p) => mentions(p, tainted)) ? [hit(c.index, c.callee, paths)] : [];
     });
     const methods = [...masked.matchAll(PY_METHODS)].filter((m) => inScope(m.index)).flatMap((m) => {
       const original = src.slice(m.index, m.index + m[0].length);
       const receiver = original.slice(0, original.lastIndexOf('.'));
-      return mentions(receiver, tainted) ? [hit(m.index, original.replace(/\s*\($/, ''))] : [];
+      return mentions(receiver, tainted) ? [hit(m.index, original.replace(/\s*\($/, ''), [receiver])] : [];
     });
     return [...direct, ...methods];
   });

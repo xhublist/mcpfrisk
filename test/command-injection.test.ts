@@ -84,3 +84,29 @@ describe('CI003', () => {
     expect(count('CI003', 'a.py', py(body))).toBe(0);
   });
 });
+
+describe('confidence tiers', () => {
+  const severity = (id: string, path: string, code: string) => run(rules, id, { files: [file(path, code)] })
+    .map((f) => [f.severity, f.message.endsWith('(not confirmed to be tool input)')]);
+
+  it.each([
+    ['inline handler', 'server.tool("x", {}, async ({ host }) => { exec(`ping ${host}`); });'],
+    ['named handler', 'async function ping(args) { exec(args.host); }\nserver.registerTool("x", {}, ping);'],
+    ['request.params', 'server.setRequestHandler(S, async (request) => { const { host } = request.params.arguments; exec(host); });'],
+    ['helper of a handler', 'const go = (target) => exec(target);\nserver.tool("x", {}, async (a) => go(a.host));'],
+    ['execute property', 'server.addTool({ name: "x", execute: async (a) => exec(a.host) });'],
+  ])('keeps critical for %s', (_, code) => {
+    expect(severity('CI001', 'a.ts', cp + code)).toEqual([['critical', false]]);
+  });
+
+  it('lowers an internal helper to medium', () => {
+    expect(severity('CI001', 'a.ts', cp + 'export function open(target) { exec(`open ${target}`); }')).toEqual([['medium', true]]);
+    expect(severity('CI002', 'a.ts', 'export const calc = (s) => eval(s);')).toEqual([['medium', true]]);
+  });
+
+  it('applies the same tiers to Python', () => {
+    const tool = '@mcp.tool()\ndef a(host: str):\n    run(host)\ndef run(h):\n    os.system("ping " + h)\n';
+    expect(severity('CI003', 'a.py', tool)).toEqual([['critical', false]]);
+    expect(severity('CI003', 'a.py', 'def run(h):\n    os.system("ping " + h)\n')).toEqual([['medium', true]]);
+  });
+});

@@ -39,6 +39,10 @@ describe('SE001', () => {
   });
 
   it.each([
+    'const r = { tokenEstimateMethod: "utf8-bytes-div-4" };',
+    'const r = { tokenEstimateMethod: "utf8ByteLength/4" };',
+    'const tokenizer = "cl100k-base:utf8";',
+    'const tokenSource = "utf8ByteLength";',
     'const token = process.env.GITHUB_TOKEN;',
     'const apiKey = "your-key-here";',
     'const apiKey = "${API_KEY}";',

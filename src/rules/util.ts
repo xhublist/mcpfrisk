@@ -7,7 +7,7 @@ export function lineAt(content: string, index: number): number {
 }
 
 export function snippetAt(content: string, line: number): string {
-  return (content.split('\n')[line - 1] ?? '').trim().slice(0, 160);
+  return (content.split('\n')[line - 1] ?? '').trim().slice(0, 400);
 }
 
 export function finding(

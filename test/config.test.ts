@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rules } from '../src/rules/config.js';
+import { parseMcpConfig } from '../src/scanners/config.js';
 import type { McpServerConfig } from '../src/types.js';
 import { file, run, server } from './helpers.js';
 
@@ -87,6 +88,8 @@ describe('CF003', () => {
     ['env token', { env: { GITHUB_TOKEN: token } }, token],
     ['env password', { env: { DB_PASSWORD: password } }, password],
     ['database URL', { env: { DATABASE_URL: `postgres://me:${password}@db/x` } }, password],
+    ['bearer header block', { url: 'https://h/mcp', headers: { Authorization: `Bearer ${password}` } }, password],
+    ['api key header block', { url: 'https://h/mcp', headers: { 'X-API-Key': password } }, password],
     ['query string', { url: `https://h/mcp?api_key=${password}` }, password],
     ['flag value', { args: ['--token', password] }, password],
     ['flag assignment', { args: [`--api-key=${password}`] }, password],
@@ -103,8 +106,14 @@ describe('CF003', () => {
     { env: { API_KEY_FILE: '/run/secrets/key', TOKEN_LIMIT: '100000', PASSWORD_REQUIRED: 'true', LOG_LEVEL: 'debug' } },
     { args: ['-H', 'Authorization: Bearer ${AUTH}', '--token-file', './token.txt', '-e', 'GITHUB_TOKEN'] },
     { url: 'https://example.org/mcp' },
+    { headers: { Authorization: 'Bearer ${TOKEN}', 'Content-Type': 'application/json' } },
   ])('accepts references and ordinary values', (partial) => {
     expect(run(rules, 'CF003', { servers: [server({ command: 'x', ...partial })] })).toEqual([]);
+  });
+
+  it('reads headers from a config file', () => {
+    const config = file('.mcp.json', JSON.stringify({ mcpServers: { a: { url: 'https://h', headers: { Authorization: token } } } }));
+    expect(run(rules, 'CF003', { files: [config], servers: parseMcpConfig(config) })).toHaveLength(1);
   });
 
   it('keeps secrets out of the findings of other config rules', () => {
