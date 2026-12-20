@@ -3,7 +3,7 @@
 **Check an MCP server for poisoned tool descriptions and unsafe code before you give it to your assistant. It never runs the code.**
 
 [![npm](https://img.shields.io/npm/v/mcpfrisk.svg)](https://www.npmjs.com/package/mcpfrisk)
-[![CI](https://github.com/OWNER/mcpfrisk/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/mcpfrisk/actions/workflows/ci.yml)
+[![CI](https://github.com/xhublist/mcpfrisk/actions/workflows/ci.yml/badge.svg)](https://github.com/xhublist/mcpfrisk/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ![mcpfrisk terminal report](docs/screenshot.svg)
@@ -112,7 +112,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: OWNER/mcpfrisk@v0
+      - uses: xhublist/mcpfrisk@v0
         id: frisk
         with:
           target: .
@@ -165,7 +165,7 @@ Please report vulnerabilities in third-party servers to their maintainers privat
 ## Contributing
 
 ```sh
-git clone https://github.com/OWNER/mcpfrisk && cd mcpfrisk
+git clone https://github.com/xhublist/mcpfrisk && cd mcpfrisk
 npm install && npm test && npm run build
 ```
 

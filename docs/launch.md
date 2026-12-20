@@ -1,8 +1,7 @@
 # Launch drafts
 
-Replace `OWNER` with the GitHub account, and every `[N]`, `[X]` with real numbers from
-`npm run scan-popular` after manual review. Never publish a number or a finding that
-has not been checked by hand.
+Replace every `[N]` and `[X]` with real numbers from `npm run scan-popular` after manual
+review. Never publish a number or a finding that has not been checked by hand.
 
 ## Responsible disclosure checklist (before any "I scanned N servers" post)
 
@@ -33,7 +32,7 @@ executed. No account, no telemetry, works offline on local folders. An optional
 It will not catch everything. It has no cross-file data flow, and Python support is
 pattern-based. I would value reports of false positives and missed cases.
 
-https://github.com/OWNER/mcpfrisk
+https://github.com/xhublist/mcpfrisk
 
 ## Reddit: r/mcp
 
@@ -42,7 +41,7 @@ https://github.com/OWNER/mcpfrisk
 `npx mcpfrisk .mcp.json` goes through every server you have configured, downloads the
 npm packages without running them, and reports poisoned tool descriptions, shell
 injection, secrets and `npx -y` with no pinned version. MIT, no account.
-Which checks would you want next? https://github.com/OWNER/mcpfrisk
+Which checks would you want next? https://github.com/xhublist/mcpfrisk
 
 ## Reddit: r/ClaudeAI
 
@@ -54,7 +53,7 @@ the server:
 
     npx mcpfrisk path/to/claude_desktop_config.json
 
-Free and open source: https://github.com/OWNER/mcpfrisk
+Free and open source: https://github.com/xhublist/mcpfrisk
 
 ## Reddit: r/netsec
 
@@ -64,7 +63,7 @@ mcpfrisk is an MIT-licensed CLI with SARIF output and a GitHub Action. It uses t
 TypeScript AST with a simple intra-file taint heuristic for JS/TS, pattern matching
 for Python, and never executes the target. Rules, references and known blind spots
 are documented in the README. Criticism of the detection logic is welcome.
-https://github.com/OWNER/mcpfrisk
+https://github.com/xhublist/mcpfrisk
 
 ## X
 
@@ -75,7 +74,7 @@ supply-chain risk. Static only: it never runs the code.
 
 npx mcpfrisk .mcp.json
 
-https://github.com/OWNER/mcpfrisk
+https://github.com/xhublist/mcpfrisk
 
 ## LinkedIn
 
@@ -83,7 +82,7 @@ Adding an MCP server to an AI assistant means trusting its code and also the tex
 sends to the model. I built mcpfrisk, an open source scanner that checks both
 without executing anything. It produces a readable report, SARIF for GitHub Code
 Scanning and a pull request comment. Static analysis does not find everything, but
-it is a cheap first check. https://github.com/OWNER/mcpfrisk
+it is a cheap first check. https://github.com/xhublist/mcpfrisk
 
 ## Follow-up post skeleton: "I scanned [N] MCP servers"
 
